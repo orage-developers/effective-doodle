@@ -20,4 +20,6 @@ pnpm start                                         # http://127.0.0.1:8797
 ```
 
 - Setup: [docs/SETUP.md](docs/SETUP.md)
+- Bring the system up and shut it down: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- Start at boot (off by default): [docs/AUTOSTART.md](docs/AUTOSTART.md)
 - Plan and design: [docs/PLAN.md](docs/PLAN.md)

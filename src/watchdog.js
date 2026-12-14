@@ -12,7 +12,7 @@
 // Anything missing is checked again after graceSeconds. Still missing: the
 // onMissing handler runs (the autorestarter).
 
-import { dockerAvailable, listContainers } from "./docker.js";
+import { composeServices, dockerAvailable, listContainers } from "./docker.js";
 import { sleep } from "./exec.js";
 import { refreshStacks } from "./config.js";
 import { findConnectorPid, snapshot } from "./stackControl.js";
@@ -113,7 +113,22 @@ export class Watchdog {
     }
     const containers = await listContainers(stack.compose.project);
     if (!containers.some((container) => container.running)) {
-      return "units enabled but the container is not running: run the template's start.sh";
+      if (!stack.template?.startEnabledStacks) {
+        return "units enabled but the container is not running: run the template's start.sh";
+      }
+      // Boot case: the units are enabled (the owner wants the stack) but the
+      // container has restart "no", so it is down after a reboot. Mark the
+      // stack as running with its services; the normal check then finds the
+      // container missing and the autorestarter starts it (grace period and
+      // rate limit included).
+      const services = await composeServices(stack);
+      this.store.update(stack.name, {
+        STATUS: "running",
+        SERVICES: services.join(","),
+        STARTED_AT: new Date().toISOString(),
+      });
+      this.events.event("warn", stack.name, "enabled-but-down", { services, action: "start through the autorestarter" });
+      return null;
     }
     const adopted = await snapshot(stack, this.store, { STATUS: "running", STARTED_AT: new Date().toISOString() });
     this.events.event("info", stack.name, "adopted", {

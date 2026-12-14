@@ -69,6 +69,7 @@ How the template's scripts map to the watchdog:
 | `stacksDir` | `<dir>/stacks` | Where the stack folders are. |
 | `connectorDir` | `<dir>/connector` | The connector code the units run. |
 | `requireHealthy` | `true` | Treat an `unhealthy` container as missing. |
+| `startEnabledStacks` | `false` | Start a stack whose units are enabled but whose container is down (after a reboot). See [AUTOSTART.md](AUTOSTART.md). |
 | `restartWith` | `"stack"` | `"stack"`: stop and start only the failing stack (`systemctl --user stop/start` of its two units, `docker compose stop/up -d`). `"start.sh"`: run the template's `start.sh`, which sets up and starts every stack again. |
 
 The watchdog starts and stops units but never enables or disables them: what
@@ -181,18 +182,19 @@ pnpm start
 
 The server runs a check at once, then every `intervalMinutes`.
 
-To keep it running without enabling anything at boot, use a transient user
-unit:
+To keep it running for this session only:
 
 ```sh
-systemd-run --user --unit effective-doodle \
-  --working-directory "$PWD" \
-  --setenv WATCHDOG_CONFIG="$PWD/config/stacks.json" \
-  "$(command -v node)" src/server.js
+systemd-run --user --collect --unit effective-doodle \
+  --working-directory "$PWD" "$(command -v node)" src/server.js
 
 journalctl --user -u effective-doodle -f
 systemctl --user stop effective-doodle
 ```
+
+To start it at every boot, see [AUTOSTART.md](AUTOSTART.md)
+(`scripts/service.sh enable`). To bring the whole system up or shut it down
+in order, see [OPERATIONS.md](OPERATIONS.md).
 
 ## 5. Stop a stack
 
@@ -268,6 +270,7 @@ Events to look for in `events.jsonl`:
 | `restart-covered` | Another stack of the same template just ran `start.sh`, which restarted this one too. |
 | `restart-rate-limited` | Too many restarts in the last hour; fix the stack by hand. |
 | `docker-down` | The Docker daemon is not running. The watchdog never starts it. |
+| `enabled-but-down` | With `startEnabledStacks`: the stack's units are enabled but its container is down; the autorestarter will start it. |
 
 ## 8. Troubleshooting
 

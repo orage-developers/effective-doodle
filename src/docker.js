@@ -83,3 +83,16 @@ export function composeArgs(stack) {
   }
   return args;
 }
+
+/**
+ * Service names declared in the stack's compose files (and profiles).
+ * @param {import("./config.js").StackConfig} stack
+ * @returns {Promise<string[]>}
+ */
+export async function composeServices(stack) {
+  const result = await run("docker", [...composeArgs(stack), "config", "--services"], { cwd: stack.dir });
+  if (result.code !== 0) {
+    throw new Error(`docker compose config failed: ${result.stderr.trim()}`);
+  }
+  return result.stdout.split("\n").map((line) => line.trim()).filter(Boolean).sort();
+}

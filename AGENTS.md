@@ -42,6 +42,7 @@ config key, API route, log file or event changes.
 | `src/server.js` | Express API and timers. |
 | `src/cli.js` | `stacks`, `start`, `stop`, `snapshot`, `pipe`, `prune`. |
 | `scripts/start.sh`, `scripts/stop.sh` | Wrappers around the CLI. |
+| `scripts/service.sh` | Boot service: install, enable, disable, uninstall, status of `effective-doodle.service`. |
 
 ## State file keys
 
@@ -61,6 +62,9 @@ container means adopt; disabled means stopped on purpose. Keep it that way.
 ## Docs
 
 - Setup: [docs/SETUP.md](docs/SETUP.md)
+- Up and down in order: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- Start at boot: [docs/AUTOSTART.md](docs/AUTOSTART.md). Never enable it on a
+  host unless the owner asks.
 - Plan and design: [docs/PLAN.md](docs/PLAN.md)
 
 ## Check a change by hand without Docker

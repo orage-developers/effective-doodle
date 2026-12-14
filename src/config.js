@@ -52,6 +52,9 @@ export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * @property {boolean} requireHealthy
  * @property {"stack" | "start.sh"} restartWith  "stack": restart only the
  *   failing stack; "start.sh": run the template's start.sh (every stack).
+ * @property {boolean} startEnabledStacks  Start a stack whose units are
+ *   enabled but whose container is down (after a reboot: the template's
+ *   containers use restart "no"). Off by default.
  */
 
 /**
@@ -215,6 +218,7 @@ function parseTemplate(raw) {
     connectorDir: path.resolve(expand(raw.connectorDir ?? path.join(dir, "connector"))),
     requireHealthy: raw.requireHealthy !== false,
     restartWith,
+    startEnabledStacks: raw.startEnabledStacks === true,
   };
 }
 
