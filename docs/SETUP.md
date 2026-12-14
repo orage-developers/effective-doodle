@@ -1,0 +1,224 @@
+# Setup
+
+How to install, configure and run the watchdog, the log register and the
+autorestarter on a Linux host. For the design, see [PLAN.md](PLAN.md).
+
+## Requirements
+
+- Linux (the watchdog reads `/proc`).
+- Node.js 22 or later and pnpm.
+- Docker with the Compose plugin, for stacks that have containers. The user
+  that runs the server must be able to run `docker` without sudo.
+
+## 1. Install
+
+```sh
+git clone https://github.com/orage-developers/effective-doodle.git
+cd effective-doodle
+pnpm install
+pnpm typecheck
+```
+
+## 2. Configure the stacks
+
+```sh
+cp config/stacks.example.json config/stacks.json
+```
+
+`config/stacks.json` is git-ignored: it holds host paths. Another path can be
+given with `WATCHDOG_CONFIG=/path/to/stacks.json`.
+
+### Global settings
+
+| Key | Default | Meaning |
+|---|---|---|
+| `intervalMinutes` | `10` | Time between two watchdog checks. |
+| `graceSeconds` | `90` | Wait before the second check of a stack with something missing. If it comes back by itself in that time, nothing restarts. |
+| `retentionDays` | `7` | Day folders in `logs/` older than this are deleted (checked every hour). |
+| `maxRestartsPerHour` | `3` | Automatic restarts per stack per hour. Above it the watchdog only logs `restart-rate-limited`. |
+| `restartScope` | `"stack"` | `"stack"`: restart only the failing stack. `"all"`: restart every running stack. |
+| `startTimeoutSeconds` | `180` | Wait for containers to run after `docker compose up`. |
+| `stopTimeoutSeconds` | `20` | Wait after SIGTERM before SIGKILL for a connector. |
+| `stateDir` | `./state` | Where the per-stack `.env` state files live. |
+| `logsDir` | `./logs` | Where the log register writes. |
+
+### One stack
+
+```json
+{
+  "name": "quintessa",
+  "dir": "~/scout/quintessa",
+  "compose": {
+    "project": "quintessa",
+    "files": ["docker-compose.yml"],
+    "profiles": ["scout-hq", "hq-relay"],
+    "services": []
+  },
+  "requireHealthy": false,
+  "connectors": []
+}
+```
+
+- `name`: letters, digits, `_`, `.`, `-`. Used for `state/<name>.env` and
+  `logs/<day>/<name>/`.
+- `dir`: the stack folder. `~` and `${VAR}` are expanded; an unset variable
+  is an error.
+- `compose.project`: the Compose project name. Containers are found by the
+  label `com.docker.compose.project`, so recreated containers are found too.
+- `compose.services`: services to start and watch. Empty: every service that
+  runs after `docker compose up`.
+- `requireHealthy`: `true` treats an `unhealthy` container as missing.
+- Leave out `compose` for a stack that has only host connectors.
+
+### Connectors (host processes)
+
+```json
+{
+  "name": "connector",
+  "command": "node",
+  "args": ["connector/connector.js", "--env-file", "${SCOUT_HQ_DIR}/connector-vercel.env"],
+  "cwd": "${SCOUT_RELEASE_DIR}",
+  "match": "connector/connector.js",
+  "env": {}
+}
+```
+
+- `cwd`: the process runs in this folder. The watchdog only accepts a process
+  whose working folder is `cwd` or below it.
+- `match`: text that the process command line must contain. Make it unique
+  per connector (for example the script path), so two connectors are never
+  mistaken for each other.
+- `env`: extra environment variables. Do not put keys here; use the
+  connector's own `--env-file`.
+
+Connectors that run inside Docker (for example `scout-hq-connector`) are
+containers: they are watched through `compose`, not here.
+
+## 3. Start the stacks
+
+```sh
+scripts/start.sh quintessa      # one stack
+scripts/start.sh --all          # every stack in the config
+```
+
+`start.sh` runs `docker compose up -d`, waits for the containers, starts the
+connectors that are not already running (detached, output piped to the log
+register), and writes `state/<stack>.env`:
+
+```dotenv
+STATUS=running
+STARTED_AT=2026-12-14T16:51:20.338Z
+COMPOSE_PROJECT=quintessa
+SERVICES=hermes,openclaw-gateway,scout-hq-connector
+CONTAINER_HERMES_ID=3f2a9c1b7d4e
+CONTAINER_HERMES_NAME=hermes
+CONTAINER_HERMES_PID=48211
+CONNECTOR_CONNECTOR_PID=48390
+```
+
+The watchdog watches only stacks with `STATUS=running`.
+
+## 4. Start the server
+
+```sh
+pnpm start
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WATCHDOG_HOST` | `127.0.0.1` | Listen address. Keep it on loopback. |
+| `WATCHDOG_PORT` | `8797` | Listen port. |
+| `WATCHDOG_TOKEN` | none | When set, every route except `/health` needs `Authorization: Bearer <token>`. |
+| `WATCHDOG_CONFIG` | `config/stacks.json` | Config path. |
+
+The server runs a check at once, then every `intervalMinutes`.
+
+To keep it running without enabling anything at boot, use a transient user
+unit:
+
+```sh
+systemd-run --user --unit effective-doodle \
+  --working-directory "$PWD" \
+  --setenv WATCHDOG_CONFIG="$PWD/config/stacks.json" \
+  "$(command -v node)" src/server.js
+
+journalctl --user -u effective-doodle -f
+systemctl --user stop effective-doodle
+```
+
+## 5. Stop a stack
+
+```sh
+scripts/stop.sh quintessa
+scripts/stop.sh --all
+```
+
+`stop.sh` stops the connectors (SIGTERM, then SIGKILL), runs
+`docker compose stop` (containers and data are kept) and sets
+`STATUS=stopped`. The watchdog never reopens a stopped stack. Start it again
+with `start.sh`.
+
+Containers with restart policy `always` or `unless-stopped` come back when
+the Docker daemon starts. That is Docker's behaviour, not the watchdog's.
+
+## 6. API
+
+| Method and path | What it does |
+|---|---|
+| `GET /health` | `{ ok: true }`. No token needed. |
+| `GET /status` | Last report per stack, state files, next check time, restarts in the last hour. |
+| `GET /stacks` | Configured stacks with their state. |
+| `POST /check` | Runs a full check now (with grace period and restarts). |
+| `GET /stacks/:name/inspect` | Checks one stack once, no grace period, no restart. |
+| `POST /stacks/:name/restart` | Restarts one stack now. Skips the rate limit. |
+| `POST /stacks/:name/pause` | The watchdog skips the stack. Nothing is stopped. |
+| `POST /stacks/:name/resume` | Watches the stack again. |
+| `GET /logs` | Every log file with size and time. |
+| `GET /logs/file?path=<relative>&tail=<bytes>` | Reads one log file (optionally its last bytes). |
+| `POST /logs/prune` | Deletes logs older than `retentionDays` now. |
+
+```sh
+curl -s http://127.0.0.1:8797/status | jq
+curl -s -X POST http://127.0.0.1:8797/stacks/quintessa/pause
+```
+
+## 7. Logs
+
+```
+logs/
+  2026-12-14/
+    events.jsonl                     watchdog and restart events, one JSON per line
+    quintessa/
+      control.log                    start, stop and restart output
+      container-hermes.log           container logs since the last check
+      connector-connector.log        connector stdout and stderr
+```
+
+- Every line lands in the folder of the day it was saved, so long-running
+  connectors rotate daily by themselves.
+- Day folders older than `retentionDays` (7) are deleted at server start and
+  every hour. `node src/cli.js prune` does the same by hand.
+- Container logs are copied after each check with
+  `docker logs --since <last copy> --until <now>`, so nothing is copied twice.
+
+Events to look for in `events.jsonl`:
+
+| Event | Meaning |
+|---|---|
+| `pids-refreshed` | A container or connector restarted by itself; the state file has its new PID. No restart. |
+| `missing` | Something is missing; second check after `graceSeconds`. |
+| `recovered-alone` | It came back during the grace period. No restart. |
+| `still-missing` | Still missing; the autorestarter runs. |
+| `restart-begin` / `restart-done` / `restart-failed` | Autorestarter result. |
+| `restart-rate-limited` | Too many restarts in the last hour; fix the stack by hand. |
+| `docker-down` | The Docker daemon is not running. The watchdog never starts it. |
+
+## 8. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `Config uses ${X} but the variable is not set` | Export the variable before `start.sh` and before the server, or write the path in the config. |
+| Stack always `skipped` | No `state/<stack>.env`, or `STATUS` is not `running`. Run `scripts/start.sh <stack>`. |
+| A connector shows `missing` but runs | Its working folder is not under `cwd`, or its command line does not contain `match`. Check `ls -l /proc/<pid>/cwd` and `cat /proc/<pid>/cmdline`. |
+| `restart-rate-limited` every check | The stack fails right after each start. Read `logs/<day>/<stack>/control.log` and the connector log, fix it, then `POST /stacks/<stack>/restart`. |
+| `docker-down` | Start Docker by hand if you want the stacks back; the watchdog will not. |
