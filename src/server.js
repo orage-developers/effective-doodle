@@ -10,6 +10,7 @@
 
 import express from "express";
 
+import { AutoRestarter } from "./autorestarter.js";
 import { getStack, loadConfig } from "./config.js";
 import { LogRegister } from "./logRegister.js";
 import { StateStore } from "./state.js";
@@ -22,8 +23,10 @@ const port = Number(process.env.WATCHDOG_PORT ?? 8797);
 const token = process.env.WATCHDOG_TOKEN ?? "";
 
 const register = new LogRegister(config.logsDir, config.retentionDays);
+const restarter = new AutoRestarter(config, store, register);
 const watchdog = new Watchdog(config, store, {
   events: register,
+  onMissing: (stack, report) => restarter.onMissing(stack, report),
   afterCheck: async () => {
     for (const stack of config.stacks) {
       try {
@@ -79,7 +82,7 @@ function stackParam(req, res) {
 }
 
 app.get("/status", (_req, res) => {
-  res.json(watchdog.status());
+  res.json({ watchdog: watchdog.status(), autorestarter: restarter.status() });
 });
 
 // Runs a check now (same as the interval, including the grace period).
@@ -112,6 +115,15 @@ app.post("/stacks/:name/resume", (req, res) => {
   const stack = stackParam(req, res);
   if (stack) {
     res.json(store.update(stack.name, { PAUSED: null }));
+  }
+});
+
+// Manual restart of one stack. Skips the rate limit and the status check.
+app.post("/stacks/:name/restart", async (req, res) => {
+  const stack = stackParam(req, res);
+  if (stack) {
+    const result = await restarter.restart(stack, "manual restart from the API", { manual: true });
+    res.status(result.result === "failed" ? 500 : 200).json(result);
   }
 });
 
