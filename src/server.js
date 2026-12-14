@@ -30,7 +30,7 @@ const watchdog = new Watchdog(config, store, {
   afterCheck: async () => {
     for (const stack of config.stacks) {
       try {
-        await register.collectContainerLogs(stack, store);
+        await register.collectStackLogs(stack, store);
       } catch (error) {
         register.event("warn", stack.name, "log-collect-failed", { error: /** @type {Error} */ (error).message });
       }

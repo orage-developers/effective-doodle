@@ -14,8 +14,10 @@
 
 import { dockerAvailable, listContainers } from "./docker.js";
 import { sleep } from "./exec.js";
-import { findConnectorPid } from "./stackControl.js";
+import { refreshStacks } from "./config.js";
+import { findConnectorPid, snapshot } from "./stackControl.js";
 import { envKey } from "./state.js";
+import { unitEnabled } from "./systemd.js";
 
 /** @typedef {import("./config.js").WatchdogConfig} WatchdogConfig */
 /** @typedef {import("./config.js").StackConfig} StackConfig */
@@ -81,6 +83,47 @@ export class Watchdog {
   }
 
   /**
+   * Template stacks are started by the template's start.sh and stopped by
+   * its stop.sh, which enables and disables the stack's units. The units'
+   * enabled state is the owner's intent:
+   *   - units disabled: the stack was stopped on purpose. Mark it stopped and
+   *     never restart it.
+   *   - units enabled and the container runs, but no running state yet: the
+   *     stack was started by the template's start.sh. Adopt it: write its
+   *     state file (container and connector PIDs) with STATUS=running.
+   * @param {StackConfig} stack
+   * @returns {Promise<string | null>} a reason to skip the stack, or null
+   */
+  async syncTemplateStack(stack) {
+    const units = stack.connectors.map((connector) => connector.unit).filter(Boolean);
+    const enabled = (await Promise.all(units.map((unit) => unitEnabled(unit)))).every(Boolean);
+    const state = this.store.read(stack.name);
+    if (!enabled) {
+      if (state.STATUS === "running") {
+        this.store.update(stack.name, { STATUS: "stopped", STOPPED_AT: new Date().toISOString() });
+        this.events.event("info", stack.name, "stopped-by-owner", { reason: "units disabled (template stop.sh)" });
+      }
+      return "units disabled: stopped with the template's stop.sh";
+    }
+    if (state.STATUS === "running" || state.STATUS === "restarting") {
+      return null;
+    }
+    if (!stack.compose || !(await dockerAvailable())) {
+      return "the Docker daemon is not running";
+    }
+    const containers = await listContainers(stack.compose.project);
+    if (!containers.some((container) => container.running)) {
+      return "units enabled but the container is not running: run the template's start.sh";
+    }
+    const adopted = await snapshot(stack, this.store, { STATUS: "running", STARTED_AT: new Date().toISOString() });
+    this.events.event("info", stack.name, "adopted", {
+      services: adopted.SERVICES ?? "",
+      connectors: stack.connectors.map((connector) => `${connector.name}=${adopted[`CONNECTOR_${envKey(connector.name)}_PID`]}`),
+    });
+    return null;
+  }
+
+  /**
    * Checks one stack once, without grace period or restart. Refreshes PIDs
    * in the state file when they changed.
    * @param {StackConfig} stack
@@ -91,6 +134,12 @@ export class Watchdog {
     /** @type {StackReport} */
     const report = { stack: stack.name, result: "ok", missing: [], refreshed: [], checkedAt };
 
+    if (stack.template) {
+      const skip = await this.syncTemplateStack(stack);
+      if (skip) {
+        return { ...report, result: "skipped", reason: skip };
+      }
+    }
     if (!this.store.exists(stack.name)) {
       return { ...report, result: "skipped", reason: "not started with start.sh (no state file)" };
     }
@@ -209,6 +258,8 @@ export class Watchdog {
     this.running = true;
     this.lastRunAt = new Date().toISOString();
     try {
+      // Template folders are read again, so new stacks are watched at once.
+      refreshStacks(this.config);
       const reports = await Promise.all(this.config.stacks.map((stack) => this.checkStack(stack)));
       const summary = Object.fromEntries(reports.map((report) => [report.stack, report.result]));
       this.events.event("info", "watchdog", "check-done", summary);

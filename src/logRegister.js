@@ -16,6 +16,7 @@ import path from "node:path";
 import { ROOT_DIR } from "./config.js";
 import { listContainers } from "./docker.js";
 import { run } from "./exec.js";
+import { unitJournal } from "./systemd.js";
 
 /** @typedef {import("./config.js").WatchdogConfig} WatchdogConfig */
 /** @typedef {import("./config.js").StackConfig} StackConfig */
@@ -135,34 +136,51 @@ export class LogRegister {
   }
 
   /**
-   * Copies container logs written since the last collection into the
-   * register (<stack>/container-<service>.log). The last collection time is
-   * kept in the state file (LOGS_SINCE), so nothing is copied twice.
+   * Copies logs written since the last collection into the register:
+   * container logs (<stack>/container-<service>.log) and, for connectors run
+   * by a systemd unit, the unit's journal (<stack>/connector-<name>.log).
+   * The last collection time is kept in the state file (LOGS_SINCE), so
+   * nothing is copied twice.
    * @param {StackConfig} stack
    * @param {StateStore} store
    */
-  async collectContainerLogs(stack, store) {
-    if (!stack.compose || !store.exists(stack.name)) {
+  async collectStackLogs(stack, store) {
+    if (!store.exists(stack.name)) {
       return;
     }
     const state = store.read(stack.name);
     if (state.STATUS !== "running") {
       return;
     }
-    const until = new Date().toISOString();
-    const since = state.LOGS_SINCE || state.STARTED_AT || new Date(Date.now() - 10 * 60_000).toISOString();
-    const containers = await listContainers(stack.compose.project);
-    for (const container of containers) {
-      const result = await run("docker", ["logs", "--timestamps", "--since", since, "--until", until, container.id]);
-      const source = `container-${container.service || container.name}`;
-      if (result.code !== 0) {
-        this.line(stack.name, source, `ERROR docker logs failed: ${result.stderr.trim()}`);
-        continue;
+    const until = new Date();
+    const since = state.LOGS_SINCE || state.STARTED_AT || new Date(until.getTime() - 10 * 60_000).toISOString();
+    if (stack.compose) {
+      const containers = await listContainers(stack.compose.project);
+      for (const container of containers) {
+        const result = await run("docker", [
+          "logs",
+          "--timestamps",
+          "--since",
+          since,
+          "--until",
+          until.toISOString(),
+          container.id,
+        ]);
+        const source = `container-${container.service || container.name}`;
+        if (result.code !== 0) {
+          this.line(stack.name, source, `ERROR docker logs failed: ${result.stderr.trim()}`);
+          continue;
+        }
+        this.write(stack.name, source, result.stdout);
+        this.write(stack.name, source, result.stderr);
       }
-      this.write(stack.name, source, result.stdout);
-      this.write(stack.name, source, result.stderr);
     }
-    store.update(stack.name, { LOGS_SINCE: until });
+    for (const connector of stack.connectors) {
+      if (connector.unit) {
+        this.write(stack.name, `connector-${connector.name}`, await unitJournal(connector.unit, new Date(since), until));
+      }
+    }
+    store.update(stack.name, { LOGS_SINCE: until.toISOString() });
   }
 
   /**

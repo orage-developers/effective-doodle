@@ -30,9 +30,10 @@ config key, API route, log file or event changes.
 
 | File | Role |
 |---|---|
-| `src/config.js` | Loads and validates `config/stacks.json` (`WATCHDOG_CONFIG`). Expands `~` and `${VAR}`. |
+| `src/config.js` | Loads and validates `config/stacks.json` (`WATCHDOG_CONFIG`). Expands `~` and `${VAR}`. Finds template-docker stacks (`templates`, `refreshStacks()`). |
 | `src/state.js` | Per-stack state file `state/<stack>.env` (KEY=value, atomic writes). |
 | `src/docker.js` | Docker CLI: daemon check, containers by Compose project label, compose arguments. |
+| `src/systemd.js` | `systemctl --user` start, stop, is-enabled and journal for unit-run connectors. Never enables or disables. |
 | `src/processes.js` | `/proc` checks: PID alive, command line, working folder, scan. |
 | `src/stackControl.js` | Start, stop and snapshot of one stack. Used by the CLI and the autorestarter. |
 | `src/watchdog.js` | Interval checks, PID refresh, grace period, calls `onMissing`. |
@@ -49,6 +50,13 @@ config key, API route, log file or event changes.
 `CONTAINER_<SERVICE>_{ID,NAME,PID}`, `CONNECTOR_<NAME>_PID`, `RESTARTS`
 (restart times of the last hour), `LAST_RESTART_{AT,REASON,ERROR}`,
 `LOGS_SINCE`. Names become keys with `envKey()` in `src/state.js`.
+
+## Template stacks
+
+The main target is template-docker (`<template>/stacks/<name>/`, one Hermes
+container plus units `scout-<name>-connector` and `scout-<name>-inventory`).
+The units' enabled state is the owner's intent: enabled plus a running
+container means adopt; disabled means stopped on purpose. Keep it that way.
 
 ## Docs
 

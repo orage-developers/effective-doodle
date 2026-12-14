@@ -11,6 +11,7 @@ import { composeArgs, dockerAvailable, listContainers } from "./docker.js";
 import { run, sleep } from "./exec.js";
 import { findProcesses, isAlive, matchesProcess } from "./processes.js";
 import { envKey } from "./state.js";
+import { unitAction } from "./systemd.js";
 
 /** @typedef {import("./config.js").WatchdogConfig} WatchdogConfig */
 /** @typedef {import("./config.js").StackConfig} StackConfig */
@@ -225,11 +226,16 @@ export async function startStack(stack, config, store, options = {}) {
       out.info(`[${stack.name}] connector ${connector.name} already running (PID ${running})`);
       continue;
     }
+    if (connector.unit) {
+      await unitAction("start", connector.unit);
+      out.info(`[${stack.name}] connector ${connector.name} started (systemctl --user start ${connector.unit})`);
+      continue;
+    }
     const pid = spawnConnector(stack, connector, logTarget);
     out.info(`[${stack.name}] connector ${connector.name} started (PID ${pid})`);
   }
   // Give connectors a moment to fail fast (bad env file, missing module).
-  await sleep(2000);
+  await sleep(stack.connectors.some((connector) => connector.unit) ? 5000 : 2000);
   const state = await snapshot(stack, store, {
     STATUS: "running",
     STARTED_AT: new Date().toISOString(),
@@ -280,6 +286,12 @@ export async function stopStack(stack, config, store, options = {}) {
   const out = options.out ?? consoleOutput;
   const previous = store.read(stack.name);
   for (const connector of stack.connectors) {
+    if (connector.unit) {
+      // Stop only: never disable. The unit keeps its enabled state.
+      out.info(`[${stack.name}] stopping connector ${connector.name} (systemctl --user stop ${connector.unit})`);
+      await unitAction("stop", connector.unit);
+      continue;
+    }
     const stored = Number(previous[`CONNECTOR_${envKey(connector.name)}_PID`] ?? 0);
     const pids = new Set(findProcesses({ match: connector.match, cwd: connector.cwd }));
     if (stored && matchesProcess(stored, { match: connector.match, cwd: connector.cwd })) {

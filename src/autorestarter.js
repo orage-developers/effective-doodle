@@ -12,8 +12,12 @@
 // - A stack that a person stopped or paused during the grace period is left
 //   alone.
 
-import { startStack, stopStack } from "./stackControl.js";
+import path from "node:path";
+
+import { refreshStacks } from "./config.js";
+import { run } from "./exec.js";
 import { pipeLogTarget } from "./logRegister.js";
+import { snapshot, startStack, stopStack } from "./stackControl.js";
 
 /** @typedef {import("./config.js").WatchdogConfig} WatchdogConfig */
 /** @typedef {import("./config.js").StackConfig} StackConfig */
@@ -45,6 +49,8 @@ export class AutoRestarter {
     this.queued = new Set();
     /** @type {string | null} */
     this.current = null;
+    /** @type {Map<string, number>} last start.sh run per template folder */
+    this.templateStarts = new Map();
   }
 
   /**
@@ -123,11 +129,23 @@ export class AutoRestarter {
     this.current = stack.name;
     const startedAt = new Date().toISOString();
     this.store.update(stack.name, { RESTARTS: [...recent, startedAt].join(",") });
-    this.register.event("warn", stack.name, "restart-begin", { reason, manual });
+    const fullStart = stack.template?.restartWith === "start.sh";
+    this.register.event("warn", stack.name, "restart-begin", { reason, manual, with: fullStart ? "template start.sh" : "stack" });
     const out = this.register.output(stack.name);
     try {
-      await stopStack(stack, this.config, this.store, { out, status: "restarting" });
-      await startStack(stack, this.config, this.store, { out, logTarget: pipeLogTarget });
+      if (stack.template && fullStart) {
+        const last = this.templateStarts.get(stack.template.dir) ?? 0;
+        if (Date.now() - last < this.config.graceSeconds * 1000) {
+          // Another stack of this template just ran start.sh, which restarted this one too.
+          this.register.event("info", stack.name, "restart-covered", { by: "template start.sh run just before" });
+          return { stack: stack.name, result: "skipped", error: "covered by the template start.sh that just ran" };
+        }
+        await this.runTemplateStart(stack.template, out);
+        this.templateStarts.set(stack.template.dir, Date.now());
+      } else {
+        await stopStack(stack, this.config, this.store, { out, status: "restarting" });
+        await startStack(stack, this.config, this.store, { out, logTarget: pipeLogTarget });
+      }
       this.store.update(stack.name, {
         LAST_RESTART_AT: startedAt,
         LAST_RESTART_REASON: reason.replace(/\s+/g, " "),
@@ -148,6 +166,30 @@ export class AutoRestarter {
       return { stack: stack.name, result: "failed", error: message };
     } finally {
       this.current = null;
+    }
+  }
+
+  /**
+   * Runs the template's start.sh: it sets up and starts every stack of the
+   * template again (safe to run again; it never deletes a stack). Then every
+   * running stack of that template gets a fresh state file.
+   * @param {import("./config.js").TemplateConfig} template
+   * @param {import("./stackControl.js").Output} out
+   */
+  async runTemplateStart(template, out) {
+    const script = path.join(template.dir, "start.sh");
+    out.info(`[template] ${script}`);
+    const result = await run(script, [], { cwd: template.dir, timeoutMs: 30 * 60_000 });
+    for (const line of `${result.stdout}${result.stderr}`.split("\n").filter(Boolean)) {
+      out.info(line);
+    }
+    if (result.code !== 0) {
+      throw new Error(`${script} failed (exit ${result.code})`);
+    }
+    for (const item of refreshStacks(this.config)) {
+      if (item.template === template) {
+        await snapshot(item, this.store, { STATUS: "running", STARTED_AT: new Date().toISOString() });
+      }
     }
   }
 

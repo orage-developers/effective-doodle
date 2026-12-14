@@ -72,7 +72,7 @@ export function isInside(inner, outer) {
 
 /**
  * @typedef {object} ProcessMatch
- * @property {string} match  Text the command line must contain.
+ * @property {string[]} match  Texts the command line must all contain.
  * @property {string} cwd    Folder the process must run in (or below).
  */
 
@@ -87,7 +87,7 @@ export function matchesProcess(pid, expected) {
     return false;
   }
   const cmdline = readCmdline(pid);
-  if (!cmdline.includes(expected.match)) {
+  if (!expected.match.every((text) => cmdline.includes(text))) {
     return false;
   }
   return isInside(readCwd(pid), expected.cwd);

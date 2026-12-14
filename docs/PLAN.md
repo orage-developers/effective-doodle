@@ -62,6 +62,15 @@ Every hour: logRegister.prune()  (deletes day folders older than retentionDays)
   a person closed on purpose. If Docker itself is down, the watchdog logs it
   and does not start Docker.
 
+## Template stacks
+
+The stacks are made by template-docker: `<template>/stacks/<name>/` with one
+Hermes container and two systemd user units (connector and inventory). The
+config names the template folder; the watchdog finds its stacks on every
+check, adopts the ones the template's `start.sh` started, and leaves alone
+the ones its `stop.sh` stopped (units disabled). A unit that brings its
+connector back by itself only refreshes the PID in the `.env`.
+
 ## Decisions
 
 - Restart scope: `stack` by default (only the failing stack restarts, so

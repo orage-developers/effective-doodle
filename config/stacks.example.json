@@ -6,47 +6,12 @@
   "restartScope": "stack",
   "startTimeoutSeconds": 180,
   "stopTimeoutSeconds": 20,
-  "stacks": [
+  "templates": [
     {
-      "name": "micro-hermes",
-      "dir": "~/scout/micro-hermes",
-      "compose": {
-        "project": "micro-hermes-vercel",
-        "files": ["docker-compose.yml"],
-        "profiles": [],
-        "services": []
-      },
-      "requireHealthy": false,
-      "connectors": [
-        {
-          "name": "connector",
-          "command": "node",
-          "args": ["connector/connector.js", "--env-file", "${SCOUT_HQ_DIR}/connector-vercel.env"],
-          "cwd": "${SCOUT_RELEASE_DIR}",
-          "match": "connector/connector.js",
-          "env": {}
-        },
-        {
-          "name": "inventory",
-          "command": "node",
-          "args": ["connector/openclaw-inventory.js", "--env-file", "${SCOUT_HQ_DIR}/inventory-vercel.env"],
-          "cwd": "${SCOUT_RELEASE_DIR}",
-          "match": "connector/openclaw-inventory.js",
-          "env": {}
-        }
-      ]
-    },
-    {
-      "name": "quintessa",
-      "dir": "~/scout/quintessa",
-      "compose": {
-        "project": "quintessa",
-        "files": ["docker-compose.yml"],
-        "profiles": ["scout-hq", "hq-relay"],
-        "services": []
-      },
-      "requireHealthy": false,
-      "connectors": []
+      "dir": "~/scout/template-docker",
+      "requireHealthy": true,
+      "restartWith": "stack"
     }
-  ]
+  ],
+  "stacks": []
 }

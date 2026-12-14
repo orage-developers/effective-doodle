@@ -14,8 +14,10 @@ export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * @property {string} command   Executable, for example "node".
  * @property {string[]} args    Arguments.
  * @property {string} cwd       Working folder. The process must run inside it.
- * @property {string} match     Text that the process command line must contain.
+ * @property {string[]} match   Texts that the process command line must all contain.
  * @property {Record<string, string>} env  Extra environment variables.
+ * @property {string} unit      systemd user unit that runs the connector, or "".
+ *                              With a unit, start and stop go through systemctl --user.
  */
 
 /**
@@ -33,6 +35,23 @@ export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * @property {ComposeConfig | null} compose
  * @property {boolean} requireHealthy  Treat an "unhealthy" container as missing.
  * @property {ConnectorConfig[]} connectors
+ * @property {TemplateConfig | null} template  Set for stacks found in a template folder.
+ */
+
+/**
+ * A template-docker folder: <dir>/stacks/<name>/ holds one Hermes stack per
+ * folder, made by the template's setup.sh. Each stack has one container
+ * (Compose project <name>) and two systemd user units,
+ * scout-<name>-connector and scout-<name>-inventory, that run
+ * <connectorDir>/connector.js and openclaw-inventory.js with
+ * --env-file <stack>/connection/connector.env.
+ * @typedef {object} TemplateConfig
+ * @property {string} dir
+ * @property {string} stacksDir
+ * @property {string} connectorDir
+ * @property {boolean} requireHealthy
+ * @property {"stack" | "start.sh"} restartWith  "stack": restart only the
+ *   failing stack; "start.sh": run the template's start.sh (every stack).
  */
 
 /**
@@ -46,7 +65,9 @@ export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
  * @property {number} stopTimeoutSeconds
  * @property {string} stateDir
  * @property {string} logsDir
- * @property {StackConfig[]} stacks
+ * @property {TemplateConfig[]} templates
+ * @property {StackConfig[]} stacks  Stacks from "stacks" plus stacks found in templates.
+ * @property {StackConfig[]} staticStacks  Only the stacks listed in "stacks".
  */
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -119,6 +140,7 @@ function parseConnector(raw, stackName) {
     throw new Error(`${where}[${raw.name}].cwd is required`);
   }
   const args = stringList(raw.args, `${where}[${raw.name}].args`);
+  const match = typeof raw.match === "string" ? [raw.match] : stringList(raw.match, `${where}[${raw.name}].match`);
   /** @type {Record<string, string>} */
   const env = {};
   for (const [key, value] of Object.entries(raw.env ?? {})) {
@@ -129,8 +151,9 @@ function parseConnector(raw, stackName) {
     command: expand(raw.command),
     args,
     cwd: path.resolve(expand(raw.cwd)),
-    match: typeof raw.match === "string" && raw.match !== "" ? raw.match : args[0] ?? raw.command,
+    match: match.filter(Boolean).length > 0 ? match.filter(Boolean) : [args[0] ?? raw.command],
     env,
+    unit: typeof raw.unit === "string" ? raw.unit : "",
   };
 }
 
@@ -170,7 +193,98 @@ function parseStack(raw) {
   if (!compose && connectors.length === 0) {
     throw new Error(`stacks[${raw.name}] has no compose and no connectors: nothing to watch`);
   }
-  return { name: raw.name, dir, compose, requireHealthy: raw.requireHealthy === true, connectors };
+  return { name: raw.name, dir, compose, requireHealthy: raw.requireHealthy === true, connectors, template: null };
+}
+
+/**
+ * @param {any} raw
+ * @returns {TemplateConfig}
+ */
+function parseTemplate(raw) {
+  if (!raw || typeof raw.dir !== "string" || raw.dir === "") {
+    throw new Error("templates: every template needs a dir");
+  }
+  const dir = path.resolve(expand(raw.dir));
+  const restartWith = raw.restartWith ?? "stack";
+  if (restartWith !== "stack" && restartWith !== "start.sh") {
+    throw new Error('templates[].restartWith must be "stack" or "start.sh"');
+  }
+  return {
+    dir,
+    stacksDir: path.resolve(expand(raw.stacksDir ?? path.join(dir, "stacks"))),
+    connectorDir: path.resolve(expand(raw.connectorDir ?? path.join(dir, "connector"))),
+    requireHealthy: raw.requireHealthy !== false,
+    restartWith,
+  };
+}
+
+/**
+ * Finds the stacks of a template folder: every stacks/<name>/ with a
+ * docker-compose.yml. Read again on every check, so stacks that setup.sh
+ * creates later are watched without a server restart.
+ * @param {TemplateConfig} template
+ * @returns {StackConfig[]}
+ */
+export function discoverTemplateStacks(template) {
+  if (!fs.existsSync(template.stacksDir)) {
+    return [];
+  }
+  /** @type {StackConfig[]} */
+  const stacks = [];
+  for (const entry of fs.readdirSync(template.stacksDir, { withFileTypes: true })) {
+    const dir = path.join(template.stacksDir, entry.name);
+    const composeFile = path.join(dir, "docker-compose.yml");
+    if (!entry.isDirectory() || !NAME_PATTERN.test(entry.name) || !fs.existsSync(composeFile)) {
+      continue;
+    }
+    const project = /^name:\s*["']?([^"'\s]+)/m.exec(fs.readFileSync(composeFile, "utf8"))?.[1] ?? entry.name;
+    const envFile = path.join(dir, "connection", "connector.env");
+    /**
+     * @param {string} kind
+     * @param {string} script
+     * @returns {ConnectorConfig}
+     */
+    const connector = (kind, script) => ({
+      name: kind,
+      command: process.execPath,
+      args: [path.join(template.connectorDir, script), "--env-file", envFile],
+      cwd: template.connectorDir,
+      // The script path and this stack's env file: unique per stack.
+      match: [path.join(template.connectorDir, script), envFile],
+      env: {},
+      unit: `scout-${entry.name}-${kind}.service`,
+    });
+    stacks.push({
+      name: entry.name,
+      dir,
+      compose: { project, files: ["docker-compose.yml"], profiles: [], services: [] },
+      requireHealthy: template.requireHealthy,
+      connectors: [connector("connector", "connector.js"), connector("inventory", "openclaw-inventory.js")],
+      template,
+    });
+  }
+  return stacks.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Rebuilds config.stacks from the static stacks and a fresh look at every
+ * template folder. Changes the config object in place, so every module that
+ * holds it sees the new list.
+ * @param {WatchdogConfig} config
+ * @returns {StackConfig[]}
+ */
+export function refreshStacks(config) {
+  const stacks = [...config.staticStacks];
+  for (const template of config.templates) {
+    for (const stack of discoverTemplateStacks(template)) {
+      if (stacks.some((item) => item.name === stack.name)) {
+        throw new Error(`Stack name "${stack.name}" is in "stacks" and in template ${template.dir}`);
+      }
+      stacks.push(stack);
+    }
+  }
+  config.stacks = stacks;
+  return stacks;
 }
 
 /**
@@ -193,11 +307,13 @@ export function loadConfig(file) {
     }
     seen.add(stack.name);
   }
+  const templates = (Array.isArray(raw.templates) ? raw.templates : []).map(parseTemplate);
   const scope = raw.restartScope ?? "stack";
   if (scope !== "stack" && scope !== "all") {
     throw new Error('restartScope must be "stack" or "all"');
   }
-  return {
+  /** @type {WatchdogConfig} */
+  const config = {
     intervalMinutes: positiveNumber(raw.intervalMinutes, 10, "intervalMinutes"),
     graceSeconds: positiveNumber(raw.graceSeconds, 90, "graceSeconds"),
     retentionDays: positiveNumber(raw.retentionDays, 7, "retentionDays"),
@@ -207,8 +323,12 @@ export function loadConfig(file) {
     stopTimeoutSeconds: positiveNumber(raw.stopTimeoutSeconds, 20, "stopTimeoutSeconds"),
     stateDir: path.resolve(expand(raw.stateDir ?? path.join(ROOT_DIR, "state"))),
     logsDir: path.resolve(expand(raw.logsDir ?? path.join(ROOT_DIR, "logs"))),
+    templates,
+    staticStacks: stacks,
     stacks,
   };
+  refreshStacks(config);
+  return config;
 }
 
 /**

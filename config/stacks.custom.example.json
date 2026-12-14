@@ -1,0 +1,31 @@
+{
+  "intervalMinutes": 10,
+  "graceSeconds": 90,
+  "retentionDays": 7,
+  "maxRestartsPerHour": 3,
+  "restartScope": "stack",
+  "templates": [],
+  "stacks": [
+    {
+      "name": "my-stack",
+      "dir": "~/stacks/my-stack",
+      "compose": {
+        "project": "my-stack",
+        "files": ["docker-compose.yml"],
+        "profiles": [],
+        "services": []
+      },
+      "requireHealthy": false,
+      "connectors": [
+        {
+          "name": "connector",
+          "command": "node",
+          "args": ["connector.js", "--env-file", "${MY_STACK_ENV_FILE}"],
+          "cwd": "~/stacks/my-stack/connector",
+          "match": ["connector.js", "${MY_STACK_ENV_FILE}"],
+          "env": {}
+        }
+      ]
+    }
+  ]
+}
