@@ -11,6 +11,7 @@
 import express from "express";
 
 import { getStack, loadConfig } from "./config.js";
+import { LogRegister } from "./logRegister.js";
 import { StateStore } from "./state.js";
 import { Watchdog } from "./watchdog.js";
 
@@ -20,7 +21,31 @@ const host = process.env.WATCHDOG_HOST ?? "127.0.0.1";
 const port = Number(process.env.WATCHDOG_PORT ?? 8797);
 const token = process.env.WATCHDOG_TOKEN ?? "";
 
-const watchdog = new Watchdog(config, store);
+const register = new LogRegister(config.logsDir, config.retentionDays);
+const watchdog = new Watchdog(config, store, {
+  events: register,
+  afterCheck: async () => {
+    for (const stack of config.stacks) {
+      try {
+        await register.collectContainerLogs(stack, store);
+      } catch (error) {
+        register.event("warn", stack.name, "log-collect-failed", { error: /** @type {Error} */ (error).message });
+      }
+    }
+  },
+});
+
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const prune = () => {
+  try {
+    const deleted = register.prune();
+    if (deleted.length > 0) {
+      register.event("info", "log-register", "pruned", { deleted, retentionDays: config.retentionDays });
+    }
+  } catch (error) {
+    register.event("error", "log-register", "prune-failed", { error: /** @type {Error} */ (error).message });
+  }
+};
 
 const app = express();
 app.disable("x-powered-by");
@@ -90,13 +115,39 @@ app.post("/stacks/:name/resume", (req, res) => {
   }
 });
 
+app.get("/logs", (_req, res) => {
+  res.json(register.list());
+});
+
+// GET /logs/file?path=2026-12-14/events.jsonl&tail=65536
+app.get("/logs/file", (req, res) => {
+  try {
+    const tail = Number(req.query.tail ?? 0);
+    res.type("text/plain").send(register.read(String(req.query.path ?? ""), tail > 0 ? tail : undefined));
+  } catch (error) {
+    res.status(404).json({ error: /** @type {Error} */ (error).message });
+  }
+});
+
+app.post("/logs/prune", (_req, res) => {
+  res.json({ deleted: register.prune() });
+});
+
+/** @type {NodeJS.Timeout | null} */
+let pruneTimer = null;
+
 app.listen(port, host, () => {
-  console.log(`effective-doodle listening on http://${host}:${port}`);
+  register.event("info", "server", "listening", { url: `http://${host}:${port}` });
+  prune();
+  pruneTimer = setInterval(prune, PRUNE_INTERVAL_MS);
   watchdog.start();
 });
 
 const shutdown = () => {
   watchdog.stop();
+  if (pruneTimer) {
+    clearInterval(pruneTimer);
+  }
   process.exit(0);
 };
 process.on("SIGTERM", shutdown);

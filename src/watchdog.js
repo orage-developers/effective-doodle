@@ -59,7 +59,7 @@ export class Watchdog {
   /**
    * @param {WatchdogConfig} config
    * @param {StateStore} store
-   * @param {{ events?: EventSink, onMissing?: MissingHandler }} [options]
+   * @param {{ events?: EventSink, onMissing?: MissingHandler, afterCheck?: () => Promise<void> }} [options]
    */
   constructor(config, store, options = {}) {
     this.config = config;
@@ -67,6 +67,8 @@ export class Watchdog {
     this.events = options.events ?? consoleEvents;
     /** @type {MissingHandler} */
     this.onMissing = options.onMissing ?? (async () => {});
+    /** Runs after every full check (the log register collects container logs here). */
+    this.afterCheck = options.afterCheck ?? (async () => {});
     /** @type {Map<string, StackReport>} */
     this.lastReports = new Map();
     /** @type {string | null} */
@@ -210,6 +212,11 @@ export class Watchdog {
       const reports = await Promise.all(this.config.stacks.map((stack) => this.checkStack(stack)));
       const summary = Object.fromEntries(reports.map((report) => [report.stack, report.result]));
       this.events.event("info", "watchdog", "check-done", summary);
+      try {
+        await this.afterCheck();
+      } catch (error) {
+        this.events.event("warn", "watchdog", "after-check-failed", { error: /** @type {Error} */ (error).message });
+      }
       return reports;
     } finally {
       this.running = false;
