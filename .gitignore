@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Local configuration (host paths, env files)
+config/stacks.json
+.env
+.env.*
+!.env.example
+
+# Runtime data
+state/
+logs/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
